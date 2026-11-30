@@ -50,6 +50,7 @@ const FALLBACK_BOOKED_BY = ["Shameer", "Abhijith", "Sahla", "Adithya", "Shahana"
 const B2B_PARTNERS = "B2B Partners";
 
 const initialForm = {
+  bookingCode: "",
   customerId: "",
   packageId: "",
   departureDate: "",
@@ -79,6 +80,14 @@ const initialForm = {
     address: "",
     notes: ""
   }
+};
+
+// Mirrors normalizeBookingCode() on the server so the field can show the user
+// exactly what will be saved as they type.
+const previewBookingCode = (raw) => {
+  const body = String(raw ?? "").trim().replace(/^\s*BK\s*-?\s*/i, "").trim();
+  if (!body) return "";
+  return `BK-${/^\d+$/.test(body) ? String(Number(body)).padStart(5, "0") : body.toUpperCase()}`;
 };
 
 export default function BookingForm({
@@ -143,6 +152,7 @@ export default function BookingForm({
       setForm({
         ...initialForm,
         ...initialValues,
+        bookingCode: initialValues.bookingCode || "",
         customerId: initialValues.customerId || initialValues.customer?.id || "",
         packageId: initialValues.packageId || initialValues.travelPackage?.id || "",
         departureDate: initialValues.departureDate?.slice(0, 10) || "",
@@ -511,6 +521,20 @@ export default function BookingForm({
       {section === "details" && (
         <>
           <div className="grid gap-4 sm:grid-cols-2">
+            <Field label={isEdit ? "Booking ID" : "Booking ID (from the Google Sheet)"}>
+              <Input
+                value={form.bookingCode}
+                placeholder={isEdit ? "" : "e.g. 1418 - leave blank to auto-generate"}
+                onChange={(e) => setForm((c) => ({ ...c, bookingCode: e.target.value }))}
+              />
+              <p className="mt-1 text-xs text-[var(--text-soft)]">
+                {form.bookingCode
+                  ? <>Saves as <span className="font-medium text-[var(--text)]">{previewBookingCode(form.bookingCode)}</span>{isEdit && previewBookingCode(form.bookingCode) !== (initialValues?.bookingCode || "") ? " - renames this booking" : ""}</>
+                  : isEdit
+                    ? "Clear and retype to change it. The invoice number follows this ID."
+                    : "Type the number you already wrote in the sheet. Blank picks the next one automatically."}
+              </p>
+            </Field>
             <Field label="Travel Package">
               <Select value={form.packageId} onChange={(e) => setForm((c) => ({ ...c, packageId: e.target.value }))} required>
                 <option value="">Select a package</option>

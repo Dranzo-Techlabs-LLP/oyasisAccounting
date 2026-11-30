@@ -9,6 +9,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { computeBookingAmounts } from "../utils/bookingMath.js";
 import { nextBookingCode } from "../utils/codeGenerators.js";
+import { normalizeBookingCode, advanceBookingCounter } from "../utils/bookingCode.js";
 import { toNumber } from "../utils/formatters.js";
 import { optionalString, optionalEmail, optionalDateString } from "../utils/zodHelpers.js";
 import { B2B_PARTNERS, getBookedByOptions, isValidBookedBy } from "../utils/bookedBy.js";
@@ -108,6 +109,9 @@ const ticketSchema = z.object({
 // user becomes selectable without a code change.
 
 const bookingSchema = z.object({
+  // Staff record the booking in the Google Sheet first, then type that same
+  // number here. Blank means "generate the next one for me".
+  bookingCode: optionalString,
   customerId: z.coerce.number().int().positive().optional(),
   customer: customerInlineSchema.optional(),
   packageId: z.coerce.number().int().positive(),
@@ -381,9 +385,22 @@ router.post("/", async (req, res) => {
     paidAmount: paidSum
   });
 
+  // Booking ID is typed by the user (it has to match the Google Sheet). Only
+  // fall back to the running sequence when they leave the field empty.
+  let bookingCode;
+  if (body.bookingCode) {
+    bookingCode = await normalizeBookingCode(body.bookingCode);
+    const clash = await prisma.booking.findUnique({ where: { bookingCode } });
+    if (clash) {
+      return res.status(409).json({ message: `Booking ID ${bookingCode} is already used by another booking.` });
+    }
+  } else {
+    bookingCode = await nextBookingCode(prisma);
+  }
+
   const booking = await prisma.booking.create({
     data: {
-      bookingCode: await nextBookingCode(prisma),
+      bookingCode,
       customerId,
       packageId: body.packageId,
       departureDate: new Date(body.departureDate),
@@ -447,6 +464,10 @@ router.post("/", async (req, res) => {
     });
   }
 
+  // A hand-typed number can sit ahead of the auto-increment counter; move the
+  // counter past it so the next generated code doesn't collide.
+  if (body.bookingCode) await advanceBookingCounter(prisma, bookingCode);
+
   const fresh = await prisma.booking.findUnique({
     where: { id: booking.id },
     include: bookingInclude
@@ -476,6 +497,23 @@ router.put("/:id", async (req, res) => {
   }
   if (!(await isValidBookedBy(body.bookedBy, existing.bookedBy))) {
     return res.status(400).json({ message: BOOKED_BY_INVALID });
+  }
+
+  // Booking ID is editable: it has to stay in step with the Google Sheet, and
+  // the sheet is the source of truth. Blank leaves the current code alone.
+  let bookingCode = existing.bookingCode;
+  if (body.bookingCode) {
+    const normalized = await normalizeBookingCode(body.bookingCode);
+    if (normalized && normalized !== existing.bookingCode) {
+      const clash = await prisma.booking.findFirst({
+        where: { bookingCode: normalized, id: { not: id } },
+        select: { id: true }
+      });
+      if (clash) {
+        return res.status(409).json({ message: `Booking ID ${normalized} is already used by another booking.` });
+      }
+      bookingCode = normalized;
+    }
   }
 
   // Same defensive coercion as POST: a 0 override is treated as "no
@@ -626,6 +664,7 @@ router.put("/:id", async (req, res) => {
     await tx.booking.update({
       where: { id },
       data: {
+        bookingCode,
         customerId: body.customerId || existing.customerId,
         packageId: body.packageId,
         departureDate: new Date(body.departureDate),
@@ -656,6 +695,8 @@ router.put("/:id", async (req, res) => {
 
     return tx.booking.findUnique({ where: { id }, include: bookingInclude });
   });
+
+  if (bookingCode !== existing.bookingCode) await advanceBookingCounter(prisma, bookingCode);
 
   res.json(serializeBooking(refreshed));
 });
